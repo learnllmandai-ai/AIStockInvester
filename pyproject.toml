@@ -1,0 +1,38 @@
+[project]
+name = "gemini-agent"
+version = "0.1.0"
+description = "Standalone Gemini AI agent with a clean tool-calling loop and Streamlit web UI"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "Authlib>=1.3.2",
+    "cryptography>=42.0.0",
+    "google-genai>=1.0.0",
+    "httpx>=0.27.0",
+    "python-dotenv>=1.0.0",
+    "streamlit>=1.57.0",
+    "mcp>=1.9.0",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+py-modules = ["app", "app_shared", "app_credentials"]
+
+[tool.setuptools.packages.find]
+include = ["agent*", "app_pages*"]
+exclude = ["tests*", "agent_workspace*"]
+
+[project.optional-dependencies]
+alpaca = [
+    "uv>=0.5.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

@@ -1,0 +1,30 @@
+# Local secrets and environment files
+.env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# Local credentials, OAuth state, SQLite databases, and paper-monitor data
+app_data/
+*.sqlite
+*.sqlite3
+*.db
+*.key
+*.pem
+*.log
+
+# User-created agent data and generated runtime files
+agent_workspace/
+
+# Python and test artifacts
+__pycache__/
+*.pyc
+.pytest_cache/
+.pytest-*/
+.venv/
+
+# Local deployment/build artifacts
+.streamlit/*.toml
+!.streamlit/config.toml
+.DS_Store
+*.egg-info/
