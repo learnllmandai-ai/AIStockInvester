@@ -180,6 +180,35 @@ def user_file_paths(user_id: str) -> tuple[Path, Path, Path]:
     )
 
 
+def user_history_path(user_id: str) -> Path:
+    """Return the private JSONL audit path for a browser's paper monitor."""
+    user_hash = sha256(user_id.encode("ascii")).hexdigest()[:24]
+    APP_DATA_DIR.mkdir(parents=True, exist_ok=True)
+    return APP_DATA_DIR / f"paper-trader-{user_hash}.history.jsonl"
+
+
+def append_worker_history(
+    path: Path,
+    kind: str,
+    message: str,
+    details: dict[str, Any] | None = None,
+) -> None:
+    """Append one observable worker event without allowing audit I/O to stop trading."""
+    event: dict[str, Any] = {
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "kind": kind,
+        "message": message,
+    }
+    if details:
+        event["details"] = details
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(event, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def start_worker(
     user_id: str,
     symbols: list[str],
@@ -189,6 +218,7 @@ def start_worker(
 ) -> int:
     """Persist validated paper limits and start an independent worker process."""
     config_path, status_path, log_path = user_file_paths(user_id)
+    history_path = user_history_path(user_id)
     if not consent_confirmed:
         raise ValueError("Explicit user consent is required before starting paper orders.")
     symbols = parse_symbols(",".join(symbols))
@@ -243,6 +273,12 @@ def start_worker(
         starting_status["market_date"] = today
         starting_status["starting_equity"] = previous_status.get("starting_equity")
     write_json(status_path, starting_status)
+    append_worker_history(
+        history_path,
+        "started",
+        "Paper monitor process started.",
+        {"symbols": symbols, "pid_pending": True, "timeframe": BAR_TIMEFRAME},
+    )
 
     env_names = (
         "PATH",
@@ -266,6 +302,7 @@ def start_worker(
             "NOVA_BROWSER_ID": user_id,
             "NOVA_TRADER_CONFIG": str(config_path),
             "NOVA_TRADER_STATUS": str(status_path),
+            "NOVA_TRADER_HISTORY": str(history_path),
         }
     )
 
@@ -467,8 +504,13 @@ def run_worker(
     client: AlpacaPaperClient | None = None,
 ) -> None:
     """Monitor configured symbols and submit guarded paper orders until stopped."""
+    history_path = Path(
+        os.getenv("NOVA_TRADER_HISTORY", str(config_path.with_suffix(".history.jsonl")))
+    )
+    append_worker_history(history_path, "worker_started", "Worker process entered its run loop.")
     config = read_json(config_path)
     if not config.get("active"):
+        append_worker_history(history_path, "stopped", "Worker found an inactive configuration and stopped.")
         write_json(
             status_path,
             _status_payload(
@@ -479,6 +521,7 @@ def run_worker(
         )
         return
     if config.get("mode") != "paper" or config.get("consent_confirmed") is not True:
+        append_worker_history(history_path, "error", "Worker rejected configuration that was not explicitly paper mode.")
         config["active"] = False
         write_json(config_path, config)
         write_json(
@@ -498,6 +541,7 @@ def run_worker(
     api_key = store.load(user_id, "alpaca_api_key") or os.getenv("ALPACA_API_KEY", "")
     secret_key = store.load(user_id, "alpaca_secret_key") or os.getenv("ALPACA_SECRET_KEY", "")
     if not api_key or not secret_key:
+        append_worker_history(history_path, "error", "Worker stopped because Alpaca paper credentials are missing.")
         config["active"] = False
         write_json(config_path, config)
         write_json(
@@ -516,6 +560,15 @@ def run_worker(
     market_date = ""
     starting_equity: float | None = None
     last_processed_bars: dict[str, str] = {}
+    last_logged_state: str | None = None
+
+    def log_state(kind: str, message: str, details: dict[str, Any] | None = None) -> None:
+        nonlocal last_logged_state
+        state_key = f"{kind}:{message}"
+        if state_key != last_logged_state:
+            append_worker_history(history_path, kind, message, details)
+            last_logged_state = state_key
+
     if previous_status.get("market_date") == datetime.now(ZoneInfo("America/New_York")).date().isoformat():
         market_date = previous_status["market_date"]
         starting_equity = previous_status.get("starting_equity")
@@ -524,6 +577,7 @@ def run_worker(
         while True:
             config = read_json(config_path)
             if not config.get("active"):
+                append_worker_history(history_path, "stopped", "Worker stopped after a user stop request.")
                 write_json(
                     status_path,
                     _status_payload(
@@ -537,6 +591,11 @@ def run_worker(
             now = datetime.now(timezone.utc)
             try:
                 if not is_regular_market_session(now):
+                    log_state(
+                        "waiting",
+                        "Waiting for regular U.S. stock-market hours.",
+                        {"session": "09:30-16:00 America/New_York weekdays"},
+                    )
                     write_json(
                         status_path,
                         _status_payload(
@@ -562,6 +621,11 @@ def run_worker(
                     starting_equity = equity
                 daily_loss = max(0.0, starting_equity - equity)
                 if daily_loss >= max_daily_loss:
+                    log_state(
+                        "risk_halt",
+                        "Daily paper loss limit reached; no more orders today.",
+                        {"daily_loss": round(daily_loss, 2), "limit": max_daily_loss},
+                    )
                     write_json(
                         status_path,
                         _status_payload(
@@ -582,6 +646,7 @@ def run_worker(
 
                 clock = active_client.clock()
                 if not clock.get("is_open", False):
+                    log_state("market_closed", "Alpaca reported that the market is closed.")
                     write_json(
                         status_path,
                         _status_payload(
@@ -621,6 +686,12 @@ def run_worker(
                                 )
                             )
                             actions.append(f"Submitted paper buy for {symbol} ({order.get('id', 'accepted')}).")
+                            append_worker_history(
+                                history_path,
+                                "order_submitted",
+                                f"Submitted paper buy for {symbol}.",
+                                {"symbol": symbol, "side": "buy", "order_id": order.get("id", "accepted"), "bar": bar_timestamp},
+                            )
                         elif signal == "sell" and position is not None and float(position["qty"]) > 0:
                             order = active_client.submit_order(
                                 _order_payload(
@@ -632,6 +703,12 @@ def run_worker(
                                 )
                             )
                             actions.append(f"Submitted paper sell for {symbol} ({order.get('id', 'accepted')}).")
+                            append_worker_history(
+                                history_path,
+                                "order_submitted",
+                                f"Submitted paper sell for {symbol}.",
+                                {"symbol": symbol, "side": "sell", "order_id": order.get("id", "accepted"), "bar": bar_timestamp},
+                            )
 
                     write_json(
                         status_path,
@@ -646,6 +723,13 @@ def run_worker(
                             symbols=symbols,
                         ),
                     )
+                    if actions:
+                        append_worker_history(
+                            history_path,
+                            "cycle_complete",
+                            "Monitor cycle completed with paper actions.",
+                            {"actions": actions, "symbols_checked": symbols},
+                        )
             except httpx.HTTPStatusError as exc:
                 status_code = exc.response.status_code
                 message = (
@@ -653,6 +737,7 @@ def run_worker(
                     if status_code in (401, 403)
                     else f"Alpaca API request failed with HTTP {status_code}."
                 )
+                append_worker_history(history_path, "error", message, {"status_code": status_code})
                 write_json(
                     status_path,
                     _status_payload(state="error", message=message, heartbeat=now),
@@ -663,6 +748,11 @@ def run_worker(
                     write_json(config_path, config)
                     return
             except (httpx.RequestError, KeyError, TypeError, ValueError) as exc:
+                append_worker_history(
+                    history_path,
+                    "error",
+                    f"Paper monitor error: {type(exc).__name__}: {exc}",
+                )
                 write_json(
                     status_path,
                     _status_payload(

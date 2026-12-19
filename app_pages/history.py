@@ -6,7 +6,8 @@ import json
 
 import streamlit as st
 
-from app_shared import APP_NAME, record_activity
+from agent.paper_trader import user_history_path
+from app_shared import APP_NAME
 
 
 def _render_details(details: object) -> None:
@@ -14,6 +15,28 @@ def _render_details(details: object) -> None:
         st.json(details)
     else:
         st.code(str(details))
+
+
+def _load_paper_history() -> list[dict[str, object]]:
+    user_id = st.session_state.get("credential_user_id")
+    if not user_id:
+        return []
+    path = user_history_path(user_id)
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        return [{"kind": "error", "message": f"Could not read paper monitor history: {exc}"}]
+    events: list[dict[str, object]] = []
+    for line in lines[-500:]:
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(event, dict):
+            events.append(event)
+    return list(reversed(events))
 
 
 st.markdown(
@@ -30,6 +53,23 @@ st.info(
     "This shows observable actions and concise outcomes. Private hidden chain-of-thought is not recorded.",
     icon=":material/visibility:",
 )
+
+st.subheader("Autonomous paper monitor", anchor=False)
+paper_history = _load_paper_history()
+if not paper_history:
+    st.caption("No paper-monitor process history is available yet. Start the monitor from Settings.")
+else:
+    st.caption("Observable worker events: lifecycle, session checks, risk controls, errors, and submitted paper orders.")
+    for index, event in enumerate(paper_history):
+        kind = str(event.get("kind", "event")).replace("_", " ").title()
+        timestamp = str(event.get("timestamp", "")).replace("T", " ").replace("+00:00", " UTC")
+        message = str(event.get("message", ""))
+        with st.expander(f"{kind} · {timestamp} · {message}", expanded=index == 0):
+            if event.get("details") is not None:
+                _render_details(event["details"])
+
+st.divider()
+st.subheader("Agent activity", anchor=False)
 
 history = list(reversed(st.session_state.get("activity_history", [])))
 col_count, col_clear = st.columns([4, 1])
