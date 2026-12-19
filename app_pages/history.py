@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import json
+from hashlib import sha256
+from pathlib import Path
 
 import streamlit as st
 
-from agent.paper_trader import user_history_path
 from app_shared import APP_NAME
+
+
+def _paper_history_path(user_id: str) -> Path:
+    """Build the worker audit path without importing the worker module."""
+    user_hash = sha256(user_id.encode("ascii")).hexdigest()[:24]
+    return Path(__file__).resolve().parents[1] / "app_data" / f"paper-trader-{user_hash}.history.jsonl"
 
 
 def _render_details(details: object) -> None:
@@ -21,7 +28,7 @@ def _load_paper_history() -> list[dict[str, object]]:
     user_id = st.session_state.get("credential_user_id")
     if not user_id:
         return []
-    path = user_history_path(user_id)
+    path = _paper_history_path(user_id)
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError:
