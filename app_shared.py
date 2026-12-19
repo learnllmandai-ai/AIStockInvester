@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+from datetime import datetime, timezone
+import json
 from pathlib import Path
 from typing import Any
 
@@ -175,6 +177,28 @@ def init_session_state() -> None:
         st.session_state.setdefault(f"tool_group_{group_id}", default_enabled)
     st.session_state.setdefault("agent", None)
     st.session_state.setdefault("agent_api_key", None)
+    st.session_state.setdefault("activity_history", [])
+
+
+def record_activity(kind: str, summary: str, details: Any | None = None) -> None:
+    """Record an observable agent action for the current browser session.
+
+    This intentionally stores actions and outcomes, not hidden chain-of-thought.
+    """
+    history = st.session_state.setdefault("activity_history", [])
+    entry: dict[str, Any] = {
+        "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "kind": kind,
+        "summary": summary,
+    }
+    if details is not None:
+        try:
+            json.dumps(details)
+            entry["details"] = details
+        except (TypeError, ValueError):
+            entry["details"] = str(details)
+    history.append(entry)
+    del history[:-500]
 
 
 @st.cache_resource

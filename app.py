@@ -31,6 +31,7 @@ from app_shared import (
     is_user_logged_in,
     render_brand,
     render_credential_cookie,
+    record_activity,
     sync_api_key_from_sidebar,
     get_credential_store,
     sync_model_from_sidebar,
@@ -240,6 +241,7 @@ def _render_paper_trader_controls() -> None:
             disabled=not saved_config.get("active", False),
         ):
             request_worker_stop(user_id)
+            record_activity("paper_monitor", "Stop requested for the paper monitor.")
             st.info("Stop requested. The worker will exit before its next polling cycle.")
 
 
@@ -283,8 +285,13 @@ def main() -> None:
         icon=":material/chat:",
         default=is_user_logged_in() or st.session_state.guest_mode,
     )
+    history_page = st.Page(
+        "app_pages/history.py",
+        title="Activity history",
+        icon=":material/history:",
+    )
 
-    page = st.navigation([onboarding_page, chat_page], position="top")
+    page = st.navigation([onboarding_page, chat_page, history_page], position="top")
     _render_sidebar()
     _render_help_button()
     page.run()

@@ -17,6 +17,7 @@ from app_shared import (
     enabled_tool_groups,
     get_google_access_token,
     get_or_update_agent,
+    record_activity,
 )
 
 SUGGESTIONS: dict[str, str] = {
@@ -101,6 +102,7 @@ def _render_workspace_view() -> None:
 
 
 def _run_prompt(prompt: str, api_key: str, tools: list[Any], mcp_tools: list[Any]) -> None:
+    record_activity("user_request", "User submitted a request.", {"prompt": prompt})
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
@@ -126,13 +128,28 @@ def _run_prompt(prompt: str, api_key: str, tools: list[Any], mcp_tools: list[Any
         def on_event(event: AgentEvent) -> None:
             if event.kind == "model_step":
                 status_box.write(f":material/neurology: Step {event.step}: reasoning...")
+                record_activity(
+                    "model_step",
+                    f"Agent completed model step {event.step}.",
+                    {"step": event.step},
+                )
             elif event.kind == "tool_call":
                 args_preview = json.dumps(event.payload.get("args", {}), ensure_ascii=False)
                 status_box.write(f":material/build: Calling `{event.tool_name}` with `{args_preview}`")
+                record_activity(
+                    "tool_call",
+                    f"Called tool `{event.tool_name}`.",
+                    {"tool": event.tool_name, "args": event.payload.get("args", {})},
+                )
             elif event.kind == "tool_result":
                 result_data = event.payload.get("result", {})
                 badge = ":material/error:" if "error" in result_data else ":material/check_circle:"
                 status_box.write(f"{badge} `{event.tool_name}` finished")
+                record_activity(
+                    "tool_result",
+                    f"Tool `{event.tool_name}` returned a result.",
+                    {"tool": event.tool_name, "result": result_data},
+                )
 
         try:
             result = agent.run_turn(prompt, on_event=on_event)
@@ -141,11 +158,17 @@ def _run_prompt(prompt: str, api_key: str, tools: list[Any], mcp_tools: list[Any
                 + (f" using {len(result.steps)} tool call(s)" if result.steps else "")
             )
             status_box.update(label=status_label, state="complete", expanded=False)
+            record_activity(
+                "agent_complete",
+                "Agent completed the request.",
+                {"iterations": result.iterations, "tool_calls": len(result.steps)},
+            )
         except Exception as exc:
             status_box.update(label="Agent execution failed", state="error", expanded=True)
             error_text = f"Gemini API error: {exc}"
             st.error(error_text, icon=":material/error:")
             st.session_state.messages.append({"role": "assistant", "content": error_text})
+            record_activity("error", "Agent execution failed.", {"error": str(exc)})
             return
 
         _render_tool_steps(result.steps)
